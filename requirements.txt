@@ -1,0 +1,14 @@
+streamlit==1.36.0
+langchain==0.2.6
+langchain-community==0.2.6
+langchain-chroma==0.1.2
+langchain-groq==0.1.5
+langchain-huggingface==0.0.3
+sentence-transformers==3.0.1
+chromadb==0.5.3
+pypdf==4.2.0
+docx2txt==0.8
+watchdog==4.0.1
+python-dotenv==1.0.1
+
+gdown==5.2.0
