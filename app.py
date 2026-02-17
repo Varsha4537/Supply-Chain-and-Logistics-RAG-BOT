@@ -153,14 +153,18 @@ def _bytes_to_documents(raw: bytes, filename: str, source_label: str) -> list[Do
         if not PYPDF_AVAILABLE:
             st.warning(f"pypdf not installed — skipping {filename}")
             return []
-        reader = pypdf.PdfReader(io.BytesIO(raw))
-        for i, page in enumerate(reader.pages):
-            text = page.extract_text() or ""
-            if text.strip():
-                docs.append(Document(
-                    page_content=text,
-                    metadata={"source": source_label, "page": i + 1}
-                ))
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(raw))
+            for i, page in enumerate(reader.pages):
+                text = page.extract_text() or ""
+                if text.strip():
+                    docs.append(Document(
+                        page_content=text,
+                        metadata={"source": source_label, "page": i + 1}
+                    ))
+        except Exception as e:
+            st.error(f"Error reading PDF '{filename}': {e}")
+            return []
 
     elif ext == ".docx":
         if not DOCX_AVAILABLE:

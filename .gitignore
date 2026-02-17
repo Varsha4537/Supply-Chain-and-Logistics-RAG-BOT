@@ -18,6 +18,7 @@ chroma_db/
 
 # Local documents / datasets
 documents/
+documents_1/
 
 # Build folders
 dist/
