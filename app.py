@@ -558,27 +558,47 @@ def load_from_uploaded_files(uploaded_files) -> list[Document]:
 # ─────────────────────────────────────────────
 # VECTOR DB
 # ─────────────────────────────────────────────
-def create_vector_db(documents: list[Document]):
+def create_vector_db(documents: list[Document], append: bool = False):
+    """
+    Build or update the Chroma vector store.
+
+    append=False  → wipe existing index and rebuild fresh (default)
+    append=True   → add new documents on top of the existing index
+    """
     splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
     splits   = splitter.split_documents(documents)
-    st.session_state.doc_chunks = len(splits)
 
     embedding = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
 
-    if os.path.exists(CHROMA_DIR):
-        shutil.rmtree(CHROMA_DIR)
+    if append and os.path.exists(CHROMA_DIR):
+        # Load the existing store and add to it — no data lost
+        vectorstore = Chroma(
+            persist_directory=CHROMA_DIR,
+            embedding_function=embedding,
+        )
+        vectorstore.add_documents(splits)
+        existing = st.session_state.get("doc_chunks", 0)
+        st.session_state.doc_chunks = existing + len(splits)
+    else:
+        # Fresh build — wipe first so there are no stale embeddings
+        if os.path.exists(CHROMA_DIR):
+            shutil.rmtree(CHROMA_DIR)
+        vectorstore = Chroma.from_documents(
+            documents=splits,
+            embedding=embedding,
+            persist_directory=CHROMA_DIR,
+        )
+        st.session_state.doc_chunks = len(splits)
 
-    vectorstore = Chroma.from_documents(
-        documents=splits,
-        embedding=embedding,
-        persist_directory=CHROMA_DIR,
-    )
     return vectorstore
 
 
 def load_vector_db_from_disk():
     embedding = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-    return Chroma(persist_directory=CHROMA_DIR, embedding_function=embedding)
+    vectorstore = Chroma(persist_directory=CHROMA_DIR, embedding_function=embedding)
+    # Update count
+    st.session_state.doc_chunks = get_chroma_count()
+    return vectorstore
 
 
 def clear_embeddings():
@@ -663,6 +683,8 @@ st.set_page_config(
     page_icon="🚚",
 )
 
+import chromadb
+
 # ── Session state init ────────────────────────────────────────
 if "token_usage" not in st.session_state:
     st.session_state.token_usage = load_tokens()
@@ -670,6 +692,21 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 if "doc_chunks" not in st.session_state:
     st.session_state.doc_chunks = 0
+
+def get_chroma_count():
+    """Get the current number of documents in the Chroma DB without loading embeddings."""
+    if os.path.exists(CHROMA_DIR):
+        try:
+            client = chromadb.PersistentClient(path=CHROMA_DIR)
+            collection = client.get_or_create_collection("langchain") # Default langchain collection name
+            return collection.count()
+        except Exception:
+            return 0
+    return 0
+
+# Auto-load count if zero but DB exists (e.g. after refresh)
+if st.session_state.doc_chunks == 0 and os.path.exists(CHROMA_DIR):
+    st.session_state.doc_chunks = get_chroma_count()
 
 # ═══════════════════════════════════════════════════════════════
 # SIDEBAR
@@ -696,6 +733,12 @@ with st.sidebar:
             type=["pdf", "txt", "docx"],
             accept_multiple_files=True,
         )
+        index_mode_upload = st.radio(
+            "Index mode",
+            ["➕ Add to existing index", "🔄 Replace index"],
+            key="index_mode_upload",
+            help="Add: keeps existing embeddings and adds new ones. Replace: wipes the index first.",
+        )
         if st.button("📥 Index Uploaded Files", use_container_width=True):
             if not uploaded_files:
                 st.warning("Upload at least one file.")
@@ -703,11 +746,13 @@ with st.sidebar:
                 with st.spinner("Parsing files…"):
                     docs = load_from_uploaded_files(uploaded_files)
                 if docs:
+                    append = (index_mode_upload == "➕ Add to existing index") and os.path.exists(CHROMA_DIR)
                     with st.spinner("Building vector index…"):
-                        st.session_state.vectorstore = create_vector_db(docs)
+                        st.session_state.vectorstore = create_vector_db(docs, append=append)
+                    action = "Added to" if append else "Built"
                     st.success(
-                        f"✅ {len(docs)} doc(s) → "
-                        f"{st.session_state.doc_chunks:,} chunks"
+                        f"✅ {action} index — {len(docs)} doc(s), "
+                        f"{st.session_state.doc_chunks:,} total chunks"
                     )
                 else:
                     st.error("No readable content in those files.")
@@ -720,6 +765,12 @@ with st.sidebar:
             "Absolute folder path:",
             placeholder="/home/user/supply_chain_docs",
         )
+        index_mode_folder = st.radio(
+            "Index mode",
+            ["➕ Add to existing index", "🔄 Replace index"],
+            key="index_mode_folder",
+            help="Add: keeps existing embeddings and adds new ones. Replace: wipes the index first.",
+        )
         if st.button("📥 Index Local Folder", use_container_width=True):
             if not folder_path.strip():
                 st.warning("Enter a folder path.")
@@ -727,11 +778,13 @@ with st.sidebar:
                 with st.spinner(f"Loading from {folder_path}…"):
                     docs = load_from_local_folder(folder_path.strip())
                 if docs:
+                    append = (index_mode_folder == "➕ Add to existing index") and os.path.exists(CHROMA_DIR)
                     with st.spinner("Building vector index…"):
-                        st.session_state.vectorstore = create_vector_db(docs)
+                        st.session_state.vectorstore = create_vector_db(docs, append=append)
+                    action = "Added to" if append else "Built"
                     st.success(
-                        f"✅ {len(docs)} doc(s) → "
-                        f"{st.session_state.doc_chunks:,} chunks"
+                        f"✅ {action} index — {len(docs)} doc(s), "
+                        f"{st.session_state.doc_chunks:,} total chunks"
                     )
                 else:
                     st.error("No supported files found in that folder.")
@@ -756,17 +809,25 @@ with st.sidebar:
             "Google Drive URL:",
             placeholder="https://drive.google.com/drive/folders/...",
         )
+        index_mode_gdrive = st.radio(
+            "Index mode",
+            ["➕ Add to existing index", "🔄 Replace index"],
+            key="index_mode_gdrive",
+            help="Add: keeps existing embeddings and adds new ones. Replace: wipes the index first.",
+        )
         if st.button("☁️ Load & Index from Drive", use_container_width=True):
             if not gdrive_url.strip():
                 st.warning("Paste a Google Drive URL.")
             else:
                 docs = load_from_gdrive(gdrive_url.strip())
                 if docs:
+                    append = (index_mode_gdrive == "➕ Add to existing index") and os.path.exists(CHROMA_DIR)
                     with st.spinner("Building vector index…"):
-                        st.session_state.vectorstore = create_vector_db(docs)
+                        st.session_state.vectorstore = create_vector_db(docs, append=append)
+                    action = "Added to" if append else "Built"
                     st.success(
-                        f"✅ {len(docs)} doc(s) → "
-                        f"{st.session_state.doc_chunks:,} chunks"
+                        f"✅ {action} index — {len(docs)} doc(s), "
+                        f"{st.session_state.doc_chunks:,} total chunks"
                     )
                 else:
                     st.error(
@@ -795,17 +856,25 @@ with st.sidebar:
                 placeholder="https://drive.google.com/drive/folders/...",
                 key="gdrive_tmp_url",
             )
+            index_mode_tmp = st.radio(
+                "Index mode",
+                ["➕ Add to existing index", "🔄 Replace index"],
+                key="index_mode_tmp",
+                help="Add: keeps existing embeddings and adds new ones. Replace: wipes the index first.",
+            )
             if st.button("⬇️ Download, Index & Delete", use_container_width=True, type="primary"):
                 if not gdrive_tmp_url.strip():
                     st.warning("Paste a Google Drive URL.")
                 else:
                     docs = load_from_gdrive_temp_download(gdrive_tmp_url.strip())
                     if docs:
+                        append = (index_mode_tmp == "➕ Add to existing index") and os.path.exists(CHROMA_DIR)
                         with st.spinner("Building vector index…"):
-                            st.session_state.vectorstore = create_vector_db(docs)
+                            st.session_state.vectorstore = create_vector_db(docs, append=append)
+                        action = "Added to" if append else "Built"
                         st.success(
-                            f"✅ {len(docs)} doc(s) indexed → "
-                            f"{st.session_state.doc_chunks:,} chunks. "
+                            f"✅ {action} index — {len(docs)} doc(s), "
+                            f"{st.session_state.doc_chunks:,} total chunks. "
                             f"Local files deleted."
                         )
                     else:
@@ -862,16 +931,18 @@ with st.sidebar:
     st.divider()
     st.metric("LLM Tokens Used (est.)", f"{st.session_state.token_usage:,}")
 
-# ── Build / rebuild chain whenever vectorstore is ready ───────
-if "vectorstore" in st.session_state:
+# ── Rebuild chain only when vectorstore or settings change ────
+_chain_key = (id(st.session_state.get("vectorstore")), top_k, temperature, max_tokens)
+if "vectorstore" in st.session_state and st.session_state.get("_chain_key") != _chain_key:
     chain, retriever = get_rag_chain(
         st.session_state.vectorstore,
         k=top_k,
         temperature=temperature,
         max_tokens=max_tokens,
     )
-    st.session_state.rag_chain = chain
-    st.session_state.retriever = retriever
+    st.session_state.rag_chain   = chain
+    st.session_state.retriever   = retriever
+    st.session_state._chain_key  = _chain_key
 
 # ═══════════════════════════════════════════════════════════════
 # CHAT
